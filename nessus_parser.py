@@ -1,107 +1,182 @@
-#!/usr/bin/python3
-# -*- coding: utf-8 -*-
-import os, requests, argparse, time
-from argparse import RawTextHelpFormatter
-from _nessus_core import NESSUS
-from _docx_core import WORDDOCX
-from _nessus_vulns import *
+#!/usr/bin/env python3
+from lxml import etree
 
-requests.packages.urllib3.disable_warnings()
+class NESSUS:
+    def __init__(self, xml_content):
+        # پارامترهای تک مقداری (string)
+        self.single_params = [
+            "agent", "cvss3_base_score", "cvss3_temporal_score", "cvss3_temporal_vector", "cvss3_vector",
+            "cvss_base_score", "cvss_temporal_score", "cvss_temporal_vector", "cvss_vector", "description",
+            "exploit_available", "exploitability_ease", "exploited_by_nessus", "fname", "in_the_news",
+            "patch_publication_date", "plugin_modification_date", "plugin_name", "plugin_publication_date",
+            "plugin_type", "script_version", "see_also", "solution", "synopsis", "vuln_publication_date",
+            "compliance",
+            "{http://www.nessus.org/cm}compliance-check-id",
+            "{http://www.nessus.org/cm}compliance-check-name",
+            "{http://www.nessus.org/cm}audit-file",
+            "{http://www.nessus.org/cm}compliance-info",
+            "{http://www.nessus.org/cm}compliance-result",
+            "{http://www.nessus.org/cm}compliance-see-also"
+        ]
+        # تبدیل رشته XML به بایت‌ها
+        bytes_xml = bytes(xml_content, encoding='utf-8')
+        self.p = etree.XMLParser(huge_tree=True, ns_clean=True, recover=True)
+        self.root = etree.fromstring(text=bytes_xml, parser=self.p)
 
-## PARSING ARGS
-parser = argparse.ArgumentParser(description="\033[1mNessus report parser\033[0m", formatter_class=RawTextHelpFormatter, epilog="\033[1mExample:\033[0m ./script.py -i report.nessus -o output.docx")
-parser.add_argument('-i', '--input', metavar='report.nessus', type=str, help="Input nessus file")
-parser.add_argument('-o', '--output', metavar='output.docx', type=str, help="Output report file")
-parser.add_argument('-t', '--template', metavar='template.docx', type=str, default='_template_nessus.docx', help="Template of report file")
-args = parser.parse_args()
-## END ARGS
+    def parse_nessus_by_host_plug(self):
+        vulnerabilities = dict()
+        for block in self.root:
+            if block.tag == "Report":
+                for report_host in block:
+                    # جمع‌آوری اطلاعات HostProperties
+                    host_properties_dict = {}
+                    for report_item in report_host:
+                        if report_item.tag == "HostProperties":
+                            for host_prop in report_item:
+                                host_properties_dict[host_prop.attrib['name']] = host_prop.text
+                    
+                    # پردازش آیتم‌های هر میزبان
+                    for report_item in report_host:
+                        if 'pluginName' in report_item.attrib:
+                            vulner_struct = {
+                                'port': report_item.attrib['port'],
+                                'pluginName': report_item.attrib['pluginName'],
+                                'pluginFamily': report_item.attrib['pluginFamily'],
+                                'pluginID': report_item.attrib['pluginID'],
+                                'svc_name': report_item.attrib['svc_name'],
+                                'protocol': report_item.attrib['protocol'],
+                                'severity': report_item.attrib['severity'],
+                            }
+                            # خواندن پارامترهای داخلی
+                            for param in report_item:
+                                if param.tag == "risk_factor":
+                                    vulner_struct['host'] = report_host.attrib['name']
+                                    vulner_struct['riskFactor'] = param.text
+                                elif param.tag == "plugin_output":
+                                    vulner_struct.setdefault("plugin_output", [])
+                                    if param.text not in vulner_struct["plugin_output"]:
+                                        vulner_struct["plugin_output"].append(param.text)
+                                else:
+                                    if param.tag not in self.single_params:
+                                        vulner_struct.setdefault(param.tag, [])
+                                        # اطمینان از اینکه لیست است
+                                        if not isinstance(vulner_struct[param.tag], list):
+                                            vulner_struct[param.tag] = [vulner_struct[param.tag]]
+                                        if param.text not in vulner_struct[param.tag]:
+                                            vulner_struct[param.tag].append(param.text)
+                                    else:
+                                        vulner_struct[param.tag] = param.text
+                            # اضافه کردن host properties به ساختار آسیب‌پذیری
+                            for key, value in host_properties_dict.items():
+                                vulner_struct[key] = value
+                            
+                            # تعیین شناسه منحصربفرد آسیب‌پذیری
+                            compliance_check_id = ""
+                            if vulner_struct.get('compliance') == 'true':
+                                compliance_check_id = vulner_struct.get('{http://www.nessus.org/cm}compliance-check-id', "")
+                            
+                            if compliance_check_id == "":
+                                vulner_id = f"{vulner_struct['host']}|{vulner_struct['port']}|{vulner_struct['protocol']}|{vulner_struct['pluginID']}"
+                            else:
+                                vulner_id = f"{vulner_struct['host']}|{vulner_struct['port']}|{vulner_struct['protocol']}|{vulner_struct['pluginID']}|{compliance_check_id}"
+                            
+                            if vulner_id not in vulnerabilities:
+                                vulnerabilities[vulner_id] = vulner_struct
+        return vulnerabilities
 
-## GLOBAL VARS
-nessus_filename = args.input
-report_filename = args.output
-template_filename = args.template
+    def parse_nessus_by_vuln(self):
+        vulns = dict()
+        for block in self.root:
+            if block.tag == "Report":
+                for report_host in block:
+                    host_properties_dict = {}
+                    for report_item in report_host:
+                        if report_item.tag == "HostProperties":
+                            for host_prop in report_item:
+                                # اصلاح نام کلید host_fqdn
+                                if host_prop.attrib['name'] == 'host-fqdn':
+                                    host_properties_dict['host_fqdn'] = host_prop.text
+                                else:
+                                    host_properties_dict[host_prop.attrib['name']] = host_prop.text
+                        
+                        if 'pluginName' in report_item.attrib:
+                            vulner_struct = {
+                                'port': report_item.attrib['port'],
+                                'pluginName': report_item.attrib['pluginName'],
+                                'pluginFamily': report_item.attrib['pluginFamily'],
+                                'pluginID': report_item.attrib['pluginID'],
+                                'svc_name': report_item.attrib['svc_name'],
+                                'protocol': report_item.attrib['protocol'],
+                                'severity': report_item.attrib['severity'],
+                            }
+                            for param in report_item:
+                                if param.tag == "risk_factor":
+                                    vulner_struct['host'] = report_host.attrib['name']
+                                    vulner_struct['riskFactor'] = param.text
+                                elif param.tag == "plugin_output":
+                                    vulner_struct.setdefault("plugin_output", [])
+                                    if param.text not in vulner_struct["plugin_output"]:
+                                        vulner_struct["plugin_output"].append(param.text)
+                                else:
+                                    if param.tag not in self.single_params:
+                                        vulner_struct.setdefault(param.tag, [])
+                                        if not isinstance(vulner_struct[param.tag], list):
+                                            vulner_struct[param.tag] = [vulner_struct[param.tag]]
+                                        if param.text not in vulner_struct[param.tag]:
+                                            vulner_struct[param.tag].append(param.text)
+                                    else:
+                                        vulner_struct[param.tag] = param.text
+                            
+                            # افزودن اطلاعات host properties
+                            for key, value in host_properties_dict.items():
+                                vulner_struct[key] = value
+                            
+                            compliance_check_id = ""
+                            if vulner_struct.get('compliance') == 'true':
+                                compliance_check_id = vulner_struct.get('{http://www.nessus.org/cm}compliance-check-id', "")
 
-if nessus_filename == '':
-	print("Input nessus report filename can not be empty")
-	exit()
-if report_filename == '':
-	print("Output docx report filename can not be empty")
-	exit()
+                            host = vulner_struct['host']
+                            port = vulner_struct['port']
+                            protocol = vulner_struct['protocol']
 
-with open(nessus_filename, 'r') as f:
-	nessus_xml_content = f.read()
+                            # اگر pluginID قبلا ثبت نشده، ایجاد ورودی جدید
+                            if vulner_struct['pluginID'] not in vulns:
+                                # تبدیل مقادیر به لیست برای ترکیب نهایی
+                                if 'host_fqdn' in vulner_struct:
+                                    vulner_struct['host_fqdn'] = [vulner_struct['host_fqdn']]
+                                else:
+                                    vulner_struct['host_fqdn'] = []
+                                if 'plugin_output' in vulner_struct:
+                                    vulner_struct['plugin_output'] = [vulner_struct['plugin_output']]
+                                else:
+                                    vulner_struct['plugin_output'] = []
 
-id_ssl_weak = ['26928', '78479', '58751', '81606', '94437', '89058', '69551']
-id_ssl_wrong = ['45411', '15901', '124410']
-id_cisco_ikev1_benigncertain = ['93736', '96802']
-id_cisco_ios_vulns = ['']
-id_esxi_vulns = ['123518', '118885', '111759']
-docx = WORDDOCX(template_filename)
-## END VARS
+                                if port == '0':
+                                    target = host
+                                else:
+                                    target = f"{host}:{port}/{protocol}"
 
-def group_vulns(group_type, plugID, vulns, vulns_rus):
-	if not group_type in vulns.keys():
-		if 'cve' in vulns[plugID]:
-			cve = vulns[plugID]['cve']
-		else:
-			cve = ''
-		if cve != '':
-			vulns_rus[group_type]['cve'] = cve
-		vulns_rus[group_type]['target'] = vulns[plugID]['target']
-		vulns[group_type] = vulns_rus[group_type]
-		del vulns[plugID]
-	else:
-		vulns[group_type]['target'].extend(vulns[plugID]['target'])
-		if 'cve' in vulns[plugID]:
-			cve = vulns[plugID]['cve']
-		else:
-			cve = ''
-		if 'cve' in vulns[group_type] and cve != '':
-			vulns[group_type]['cve'].extend(vulns[plugID]['cve'])
-		elif not 'cve' in vulns[group_type] and cve != '':
-			vulns[group_type]['cve'] = cve
-		del vulns[plugID]
-	return vulns
+                                vulner_struct['host'] = [host]
+                                vulner_struct['port'] = [port]
+                                vulner_struct['protocol'] = [protocol]
+                                vulner_struct['target'] = [target]
 
-def main():
-	print("(*) Nessus file processing")
-	nessus = NESSUS(nessus_xml_content)
-	print("(*) Nessus file parsing")
-	# vulns_by_host_plug = nessus.parse_nessus_by_host_plug()
-	vulns = nessus.parse_nessus_by_vuln()
-	vulns_translated = vulns.copy()
+                                vulns[vulner_struct['pluginID']] = vulner_struct
+                            else:
+                                # افزودن اطلاعات جدید به ورودی قبلی
+                                vulns[vulner_struct['pluginID']]['host'].append(host)
+                                vulns[vulner_struct['pluginID']]['port'].append(port)
+                                vulns[vulner_struct['pluginID']]['protocol'].append(protocol)
 
-	print('(*) Text translation')
-	for plugID in vulns.keys():
-		for rusplugID in vulns_rus:
-			if plugID == rusplugID:
-				vulns_translated[plugID]['pluginName'] = vulns_rus[rusplugID]['pluginName']
-				vulns_translated[plugID]['description'] = vulns_rus[rusplugID]['description']
-				vulns_translated[plugID]['solution'] = vulns_rus[rusplugID]['solution']
-				if 'see_also' in vulns_rus[rusplugID]:
-					vulns_translated[plugID]['see_also'] = vulns_rus[rusplugID]['see_also']
-				if 'severity' in vulns_rus[rusplugID]:
-					vulns_translated[plugID]['severity'] = vulns_rus[rusplugID]['severity']
-				break
-			if plugID in id_ssl_weak:
-				vulns_translated = group_vulns('ssl_weak', plugID, vulns_translated, vulns_rus)
-				break
-			elif plugID in id_ssl_wrong:
-				vulns_translated = group_vulns('ssl_wrong', plugID, vulns_translated, vulns_rus)
-				break
-			elif plugID in id_cisco_ikev1_benigncertain:
-				vulns_translated = group_vulns('cisco_ikev1_benigncertain', plugID, vulns_translated, vulns_rus)
-				break
-			elif plugID in id_esxi_vulns:
-				vulns_translated = group_vulns('esxi_vulns', plugID, vulns_translated, vulns_rus)
-				break
+                                if port == '0':
+                                    target = host
+                                else:
+                                    target = f"{host}:{port}/{protocol}"
+                                vulns[vulner_struct['pluginID']]['target'].append(target)
 
-	print("(*) Vulns sorting")
-	sorted_rus_vulns = {}
-	for i in sorted(vulns_translated, key=lambda i:vulns_translated[i]['severity'], reverse=True):
-		sorted_rus_vulns[i] = vulns_translated[i]
+                                if 'host_fqdn' in vulner_struct:
+                                    vulns[vulner_struct['pluginID']]['host_fqdn'].append(vulner_struct['host_fqdn'])
+                                if 'plugin_output' in vulner_struct:
+                                    vulns[vulner_struct['pluginID']]['plugin_output'].append(vulner_struct['plugin_output'])
 
-	print('(*) Document creating')
-	docx.create_nessus_docx(report_filename, sorted_rus_vulns)
-
-if __name__ == "__main__" : main()
+        return vulns

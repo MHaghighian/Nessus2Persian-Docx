@@ -1,71 +1,107 @@
-import ast
-import pprint
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+import os, requests, argparse, time
+from argparse import RawTextHelpFormatter
+from nessus_parser import NESSUS
+from doc_Creator import WORDDOCX
+from vuln_list import *
 
-INPUT_FILE = "_nessus_vulns copy.py"
-OUTPUT_FILE = "_nessus_vulns copy_rtl.py"
-VAR_NAME = "vulns_rus"
+requests.packages.urllib3.disable_warnings()
 
-RTL_KEYS = {'plugin_output', 'synopsis', 'solution', 'description'}
+## PARSING ARGS
+parser = argparse.ArgumentParser(description="\033[1mNessus report parser\033[0m", formatter_class=RawTextHelpFormatter, epilog="\033[1mExample:\033[0m ./script.py -i report.nessus -o output.docx")
+parser.add_argument('-i', '--input', metavar='report.nessus', type=str, help="Input nessus file")
+parser.add_argument('-o', '--output', metavar='output.docx', type=str, help="Output report file")
+parser.add_argument('-t', '--template', metavar='template.docx', type=str, default='template.docx', help="Template of report file")
+args = parser.parse_args()
+## END ARGS
 
-def add_rtl_to_selected_keys(data):
-    if isinstance(data, dict):
-        new_dict = {}
-        for k, v in data.items():
-            if k in RTL_KEYS and isinstance(v, str):
-                if v.strip():
-                    new_dict[k] = "\u202B" + v + "\u202C"
-                else:
-                    new_dict[k] = v
-            else:
-                new_dict[k] = add_rtl_to_selected_keys(v)
-        return new_dict
-    elif isinstance(data, list):
-        return [add_rtl_to_selected_keys(i) for i in data]
-    else:
-        return data
+## GLOBAL VARS
+nessus_filename = args.input
+report_filename = args.output
+template_filename = args.template
 
-def process_file(input_path, output_path, var_name=VAR_NAME):
-    with open(input_path, "r", encoding="utf-8") as f:
-        lines = f.readlines()
+if nessus_filename == '':
+	print("Input nessus report filename can not be empty")
+	exit()
+if report_filename == '':
+	print("Output docx report filename can not be empty")
+	exit()
 
-    start_idx = None
-    brace_count = 0
-    for i, line in enumerate(lines):
-        if var_name in line and '=' in line:
-            if '{' in line:
-                start_idx = i
-                brace_count += line.count('{') - line.count('}')
-                break
+with open(nessus_filename, 'r') as f:
+	nessus_xml_content = f.read()
 
-    if start_idx is None:
-        raise ValueError(f"متغیر {var_name} پیدا نشد.")
+id_ssl_weak = ['26928', '78479', '58751', '81606', '94437', '89058', '69551']
+id_ssl_wrong = ['45411', '15901', '124410']
+id_cisco_ikev1_benigncertain = ['93736', '96802']
+id_cisco_ios_vulns = ['']
+id_esxi_vulns = ['123518', '118885', '111759']
+docx = WORDDOCX(template_filename)
+## END VARS
 
-    end_idx = start_idx
-    for j in range(start_idx + 1, len(lines)):
-        brace_count += lines[j].count('{') - lines[j].count('}')
-        if brace_count == 0:
-            end_idx = j
-            break
+def group_vulns(group_type, plugID, vulns, vulns_rus):
+	if not group_type in vulns.keys():
+		if 'cve' in vulns[plugID]:
+			cve = vulns[plugID]['cve']
+		else:
+			cve = ''
+		if cve != '':
+			vulns_rus[group_type]['cve'] = cve
+		vulns_rus[group_type]['target'] = vulns[plugID]['target']
+		vulns[group_type] = vulns_rus[group_type]
+		del vulns[plugID]
+	else:
+		vulns[group_type]['target'].extend(vulns[plugID]['target'])
+		if 'cve' in vulns[plugID]:
+			cve = vulns[plugID]['cve']
+		else:
+			cve = ''
+		if 'cve' in vulns[group_type] and cve != '':
+			vulns[group_type]['cve'].extend(vulns[plugID]['cve'])
+		elif not 'cve' in vulns[group_type] and cve != '':
+			vulns[group_type]['cve'] = cve
+		del vulns[plugID]
+	return vulns
 
-    dict_text = "".join(lines[start_idx:end_idx+1])
-    dict_text = dict_text.split('=',1)[1].strip()
+def main():
+	print("(*) Nessus file processing")
+	nessus = NESSUS(nessus_xml_content)
+	print("(*) Nessus file parsing")
+	# vulns_by_host_plug = nessus.parse_nessus_by_host_plug()
+	vulns = nessus.parse_nessus_by_vuln()
+	vulns_translated = vulns.copy()
 
-    vulns_dict = ast.literal_eval(dict_text)
+	print('(*) Text translation')
+	for plugID in vulns.keys():
+		for rusplugID in vulns_rus:
+			if plugID == rusplugID:
+				vulns_translated[plugID]['pluginName'] = vulns_rus[rusplugID]['pluginName']
+				vulns_translated[plugID]['description'] = vulns_rus[rusplugID]['description']
+				vulns_translated[plugID]['solution'] = vulns_rus[rusplugID]['solution']
+				if 'see_also' in vulns_rus[rusplugID]:
+					vulns_translated[plugID]['see_also'] = vulns_rus[rusplugID]['see_also']
+				if 'severity' in vulns_rus[rusplugID]:
+					vulns_translated[plugID]['severity'] = vulns_rus[rusplugID]['severity']
+				break
+			if plugID in id_ssl_weak:
+				vulns_translated = group_vulns('ssl_weak', plugID, vulns_translated, vulns_rus)
+				break
+			elif plugID in id_ssl_wrong:
+				vulns_translated = group_vulns('ssl_wrong', plugID, vulns_translated, vulns_rus)
+				break
+			elif plugID in id_cisco_ikev1_benigncertain:
+				vulns_translated = group_vulns('cisco_ikev1_benigncertain', plugID, vulns_translated, vulns_rus)
+				break
+			elif plugID in id_esxi_vulns:
+				vulns_translated = group_vulns('esxi_vulns', plugID, vulns_translated, vulns_rus)
+				break
 
-    vulns_dict_rtl = add_rtl_to_selected_keys(vulns_dict)
+	print("(*) Vulns sorting")
+	sorted_rus_vulns = {}
+	for i in sorted(vulns_translated, key=lambda i:vulns_translated[i]['severity'], reverse=True):
+		sorted_rus_vulns[i] = vulns_translated[i]
 
-    pretty_dict_str = pprint.pformat(vulns_dict_rtl, width=120, indent=4, sort_dicts=False)
+	print('(*) Document creating')
+	docx.create_nessus_docx(report_filename, sorted_rus_vulns)
 
-    before = "".join(lines[:start_idx])
-    after = "".join(lines[end_idx+1:])
-    new_var_def_line = f"{var_name} = {pretty_dict_str}\n"
-
-    output_text = before + new_var_def_line + after
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(output_text)
-
-    print(f"فایل پردازش شده و در '{output_path}' ذخیره شد.")
-
-if __name__ == "__main__":
-    process_file(INPUT_FILE, OUTPUT_FILE)
+if __name__ == "__main__" : main()
