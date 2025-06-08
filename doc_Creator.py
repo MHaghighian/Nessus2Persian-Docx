@@ -64,7 +64,7 @@ class WORDDOCX:
         table.autofit = False
         self.set_table_rtl(table)
 
-        col_widths_mm = [45, 210]
+        col_widths_mm = [45, 130]
 
         def add_row(label, value, highlight=False, gray_background=False):
             row = table.add_row()
@@ -161,7 +161,7 @@ class WORDDOCX:
                                 run.text = run.text.replace(key, value)
 
     def create_nessus_docx(self, report_filename, vulns):
-        bar = FillingSquaresBar('در حال ساخت', max=len(vulns),
+        bar = FillingSquaresBar('Please Wait ', max=len(vulns),
                                 suffix='%(index)d/%(max)d [%(elapsed)ds / %(eta)ds]')
         for v in vulns.values():
             if v.get('severity', '0') == '0':
