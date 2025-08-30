@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+
+{% block title %}Processing Status - Nessus2Persian-Docx{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        <div class="card status-card">
+            <div class="card-header">
+                <h3><i class="fas fa-cogs"></i> Processing Status</h3>
+                <p class="mb-0">Processing ID: <code>{{ processing_id }}</code></p>
+            </div>
+            <div class="card-body">
+                <!-- Status Display -->
+                <div id="status-display">
+                    <div class="text-center">
+                        <div class="loading-spinner mb-3"></div>
+                        <h4 id="status-text">Initializing...</h4>
+                        <p id="status-details" class="text-muted">Please wait while we process your files...</p>
+                    </div>
+                </div>
+
+                <!-- Progress Bar -->
+                <div class="mb-4">
+                    <div class="d-flex justify-content-between mb-2">
+                        <span id="progress-text">0%</span>
+                        <span id="progress-details">0 / 0 files processed</span>
+                    </div>
+                    <div class="progress">
+                        <div id="progress-bar" class="progress-bar" role="progressbar" style="width: 0%"></div>
+                    </div>
+                </div>
+
+                <!-- Results Section (hidden initially) -->
+                <div id="results-section" style="display: none;">
+                    <div class="row">
+                        <div class="col-md-6">
+                            <h5><i class="fas fa-file-alt"></i> Generated Reports</h5>
+                            <div id="reports-list" class="list-group">
+                                <!-- Reports will be populated here -->
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <h5><i class="fas fa-exclamation-triangle"></i> Errors (if any)</h5>
+                            <div id="errors-list" class="list-group">
+                                <!-- Errors will be populated here -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Download Section -->
+                    <div class="text-center mt-4">
+                        <div id="download-section" style="display: none;">
+                            <a id="download-btn" href="#" class="btn btn-success btn-lg">
+                                <i class="fas fa-download"></i> Download All Reports (ZIP)
+                            </a>
+                            <p class="text-muted mt-2">
+                                <i class="fas fa-info-circle"></i>
+                                The ZIP file contains all generated reports, original files, and a processing summary.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="text-center mt-4">
+                    <a href="{{ url_for('index') }}" class="btn btn-primary">
+                        <i class="fas fa-arrow-left"></i> Back to Upload
+                    </a>
+                    <button id="cleanup-btn" class="btn btn-warning" style="display: none;" onclick="cleanupFiles()">
+                        <i class="fas fa-trash"></i> Cleanup Files
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const processingId = '{{ processing_id }}';
+    let statusCheckInterval;
+
+    // Start checking status
+    checkStatus();
+
+    function checkStatus() {
+        fetch(`/api/status/${processingId}`)
+            .then(response => response.json())
+            .then(data => {
+                updateStatus(data);
+                
+                if (data.status === 'processing') {
+                    // Continue checking
+                    setTimeout(checkStatus, 2000);
+                } else if (data.status === 'completed') {
+                    // Show results
+                    showResults(data);
+                    clearInterval(statusCheckInterval);
+                } else if (data.status === 'error') {
+                    // Show error
+                    showError(data.error);
+                    clearInterval(statusCheckInterval);
+                }
+            })
+            .catch(error => {
+                console.error('Error checking status:', error);
+                showError('Failed to check processing status');
+            });
+    }
+
+    function updateStatus(data) {
+        const statusText = document.getElementById('status-text');
+        const statusDetails = document.getElementById('status-details');
+        const progressBar = document.getElementById('progress-bar');
+        const progressText = document.getElementById('progress-text');
+        const progressDetails = document.getElementById('progress-details');
+
+        // Update status text
+        if (data.status === 'processing') {
+            statusText.textContent = 'Processing Files...';
+            statusDetails.textContent = `Processing file ${data.files_processed + 1} of ${data.total_files}`;
+        } else if (data.status === 'completed') {
+            statusText.textContent = 'Processing Completed!';
+            statusDetails.textContent = `Successfully processed ${data.files_processed} files`;
+        } else if (data.status === 'error') {
+            statusText.textContent = 'Processing Failed';
+            statusDetails.textContent = data.error || 'An error occurred during processing';
+        }
+
+        // Update progress
+        const progress = data.progress || 0;
+        progressBar.style.width = `${progress}%`;
+        progressText.textContent = `${progress}%`;
+        
+        if (data.files_processed !== undefined && data.total_files !== undefined) {
+            progressDetails.textContent = `${data.files_processed} / ${data.total_files} files processed`;
+        }
+    }
+
+    function showResults(data) {
+        const resultsSection = document.getElementById('results-section');
+        const reportsList = document.getElementById('reports-list');
+        const errorsList = document.getElementById('errors-list');
+        const downloadSection = document.getElementById('download-section');
+        const cleanupBtn = document.getElementById('cleanup-btn');
+
+        // Show reports
+        if (data.output_files && data.output_files.length > 0) {
+            reportsList.innerHTML = '';
+            data.output_files.forEach(file => {
+                const reportItem = document.createElement('div');
+                reportItem.className = 'list-group-item';
+                reportItem.innerHTML = `
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <i class="fas fa-file-${getFileIcon(file.type)} text-${getFileColor(file.type)}"></i>
+                            <strong>${file.name}</strong>
+                            <br><small class="text-muted">${file.type} - Source: ${file.source}</small>
+                        </div>
+                    </div>
+                `;
+                reportsList.appendChild(reportItem);
+            });
+        } else {
+            reportsList.innerHTML = '<div class="list-group-item text-muted">No reports generated</div>';
+        }
+
+        // Show errors
+        if (data.errors && data.errors.length > 0) {
+            errorsList.innerHTML = '';
+            data.errors.forEach(error => {
+                const errorItem = document.createElement('div');
+                errorItem.className = 'list-group-item list-group-item-danger';
+                errorItem.innerHTML = `
+                    <i class="fas fa-exclamation-triangle"></i>
+                    ${error}
+                `;
+                errorsList.appendChild(errorItem);
+            });
+        } else {
+            errorsList.innerHTML = '<div class="list-group-item text-success">No errors occurred</div>';
+        }
+
+        // Show download section if ZIP file is available
+        if (data.zip_file) {
+            const downloadBtn = document.getElementById('download-btn');
+            downloadBtn.href = `/download/${processingId}`;
+            downloadSection.style.display = 'block';
+        }
+
+        // Show cleanup button
+        cleanupBtn.style.display = 'inline-block';
+
+        // Show results section
+        resultsSection.style.display = 'block';
+    }
+
+    function showError(error) {
+        const statusText = document.getElementById('status-text');
+        const statusDetails = document.getElementById('status-details');
+        
+        statusText.textContent = 'Processing Failed';
+        statusDetails.textContent = error;
+        
+        // Show cleanup button
+        document.getElementById('cleanup-btn').style.display = 'inline-block';
+    }
+
+    function getFileIcon(type) {
+        if (type.includes('word')) return 'word';
+        if (type.includes('excel')) return 'excel';
+        return 'alt';
+    }
+
+    function getFileColor(type) {
+        if (type.includes('word_vuln')) return 'primary';
+        if (type.includes('word_ip')) return 'success';
+        if (type.includes('excel_vuln')) return 'warning';
+        if (type.includes('excel_ip')) return 'danger';
+        return 'secondary';
+    }
+
+    function cleanupFiles() {
+        if (confirm('Are you sure you want to cleanup the processing files? This action cannot be undone.')) {
+            window.location.href = `/cleanup/${processingId}`;
+        }
+    }
+
+    // Auto-refresh status every 5 seconds as backup
+    statusCheckInterval = setInterval(() => {
+        if (document.getElementById('status-text').textContent === 'Processing Files...') {
+            checkStatus();
+        }
+    }, 5000);
+</script>
+{% endblock %}

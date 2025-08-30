@@ -1,0 +1,217 @@
+{% extends "base.html" %}
+
+{% block title %}Upload Files - Nessus2Persian-Docx{% endblock %}
+
+{% block content %}
+<div class="row">
+    <!-- Features Overview -->
+    <div class="col-12 mb-4">
+        <div class="card">
+            <div class="card-header">
+                <h3><i class="fas fa-star"></i> Key Features</h3>
+            </div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-3 text-center">
+                        <div class="feature-icon">
+                            <i class="fas fa-file-upload"></i>
+                        </div>
+                        <h5>Multiple Upload Options</h5>
+                        <p>Upload individual files, ZIP archives, or specify folder paths</p>
+                    </div>
+                    <div class="col-md-3 text-center">
+                        <div class="feature-icon">
+                            <i class="fas fa-chart-bar"></i>
+                        </div>
+                        <h5>Smart Deduplication</h5>
+                        <p>Intelligent vulnerability grouping by IP and service type</p>
+                    </div>
+                    <div class="col-md-3 text-center">
+                        <div class="feature-icon">
+                            <i class="fas fa-file-word"></i>
+                        </div>
+                        <h5>Multiple Formats</h5>
+                        <p>Generate Word and Excel reports with professional formatting</p>
+                    </div>
+                    <div class="col-md-3 text-center">
+                        <div class="feature-icon">
+                            <i class="fas fa-download"></i>
+                        </div>
+                        <h5>ZIP Download</h5>
+                        <p>Download all reports in a single ZIP file with processing summary</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- File Upload Section -->
+    <div class="col-lg-8">
+        <div class="card">
+            <div class="card-header">
+                <h3><i class="fas fa-cloud-upload-alt"></i> Upload Files</h3>
+            </div>
+            <div class="card-body">
+                <form method="POST" action="{{ url_for('upload_files') }}" enctype="multipart/form-data">
+                    <!-- File Upload Area -->
+                    <div class="mb-4">
+                        <label class="form-label fw-bold">Upload Files</label>
+                        <div id="file-upload-area" class="file-upload-area">
+                            <i class="fas fa-cloud-upload-alt fa-3x text-primary mb-3"></i>
+                            <h5>Drag & Drop Files Here</h5>
+                            <p class="text-muted">or click to browse</p>
+                            <p class="small text-muted">
+                                Supported formats: .nessus, .html, .zip<br>
+                                Maximum file size: 500MB
+                            </p>
+                        </div>
+                        <input type="file" id="files" name="files" multiple accept=".nessus,.html,.zip" style="display: none;">
+                        <div id="file-list" class="mt-3"></div>
+                    </div>
+
+                    <!-- Folder Path Input -->
+                    <div class="mb-4">
+                        <label for="folder_path" class="form-label fw-bold">
+                            <i class="fas fa-folder-open"></i> Or Specify Folder Path
+                        </label>
+                        <input type="text" class="form-control" id="folder_path" name="folder_path" 
+                               placeholder="e.g., C:\Users\Pentest\Downloads\nessus_scans">
+                        <div class="form-text">
+                            Enter the full path to a folder containing .nessus files
+                        </div>
+                    </div>
+
+                    <!-- Report Options -->
+                    <div class="mb-4">
+                        <label class="form-label fw-bold">
+                            <i class="fas fa-cogs"></i> Report Options
+                        </label>
+                        <div class="checkbox-group">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="word_vuln" name="word_vuln">
+                                <label class="form-check-label" for="word_vuln">
+                                    <i class="fas fa-file-word text-primary"></i>
+                                    <strong>Word Vulnerability Report</strong><br>
+                                    <small class="text-muted">Each vulnerability gets its own table</small>
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="word_ip" name="word_ip">
+                                <label class="form-check-label" for="word_ip">
+                                    <i class="fas fa-file-word text-success"></i>
+                                    <strong>Word IP-based Report</strong><br>
+                                    <small class="text-muted">Each IP gets a single table with all vulnerabilities</small>
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="excel_vuln" name="excel_vuln">
+                                <label class="form-check-label" for="excel_vuln">
+                                    <i class="fas fa-file-excel text-warning"></i>
+                                    <strong>Excel Vulnerability Report</strong><br>
+                                    <small class="text-muted">All vulnerabilities in a single spreadsheet</small>
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="excel_ip" name="excel_ip">
+                                <label class="form-check-label" for="excel_ip">
+                                    <i class="fas fa-file-excel text-danger"></i>
+                                    <strong>Excel IP-based Report</strong><br>
+                                    <small class="text-muted">Vulnerabilities grouped by IP address</small>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Submit Button -->
+                    <div class="text-center">
+                        <button type="submit" class="btn btn-primary btn-lg">
+                            <i class="fas fa-play"></i> Start Processing
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Information Panel -->
+    <div class="col-lg-4">
+        <div class="card">
+            <div class="card-header">
+                <h3><i class="fas fa-info-circle"></i> Information</h3>
+            </div>
+            <div class="card-body">
+                <h5><i class="fas fa-file-code text-primary"></i> Supported Files</h5>
+                <ul class="list-unstyled">
+                    <li><i class="fas fa-check text-success"></i> <strong>.nessus</strong> - Nessus scan files</li>
+                    <li><i class="fas fa-check text-success"></i> <strong>.html</strong> - Computer names from IP Scanner</li>
+                    <li><i class="fas fa-check text-success"></i> <strong>.zip</strong> - Archive containing multiple files</li>
+                </ul>
+
+                <hr>
+
+                <h5><i class="fas fa-magic text-warning"></i> Smart Features</h5>
+                <ul class="list-unstyled">
+                    <li><i class="fas fa-brain text-info"></i> Intelligent deduplication</li>
+                    <li><i class="fas fa-server text-info"></i> Service-based grouping</li>
+                    <li><i class="fas fa-chart-line text-info"></i> Severity-based selection</li>
+                    <li><i class="fas fa-memory text-info"></i> Memory-optimized processing</li>
+                </ul>
+
+                <hr>
+
+                <h5><i class="fas fa-clock text-secondary"></i> Processing Time</h5>
+                <p class="small">
+                    Processing time depends on file size and number of vulnerabilities:
+                </p>
+                <ul class="list-unstyled small">
+                    <li><i class="fas fa-clock text-warning"></i> Small files: 1-2 minutes</li>
+                    <li><i class="fas fa-clock text-warning"></i> Medium files: 3-5 minutes</li>
+                    <li><i class="fas fa-clock text-warning"></i> Large files: 5-10 minutes</li>
+                </ul>
+
+                <hr>
+
+                <div class="alert alert-info">
+                    <i class="fas fa-lightbulb"></i>
+                    <strong>Tip:</strong> For best results, include an HTML file from IP Scanner for computer name integration in IP-based reports.
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // Form validation
+    document.querySelector('form').addEventListener('submit', function(e) {
+        const checkboxes = document.querySelectorAll('input[type="checkbox"]:checked');
+        const fileInput = document.getElementById('files');
+        const folderPath = document.getElementById('folder_path').value.trim();
+        
+        if (checkboxes.length === 0) {
+            e.preventDefault();
+            alert('Please select at least one report type!');
+            return;
+        }
+        
+        if (fileInput.files.length === 0 && !folderPath) {
+            e.preventDefault();
+            alert('Please upload files or specify a folder path!');
+            return;
+        }
+    });
+
+    // Auto-select all report types
+    document.getElementById('select-all').addEventListener('click', function() {
+        const checkboxes = document.querySelectorAll('input[type="checkbox"]');
+        checkboxes.forEach(cb => cb.checked = true);
+    });
+
+    // Clear all selections
+    document.getElementById('clear-all').addEventListener('click', function() {
+        const checkboxes = document.querySelectorAll('input[type="checkbox"]');
+        checkboxes.forEach(cb => cb.checked = false);
+    });
+</script>
+{% endblock %}
