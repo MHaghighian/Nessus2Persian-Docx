@@ -1,169 +1,210 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-import os
-import sys
-import glob
 import argparse
+import copy
 from pathlib import Path
-from nessus_parser import NESSUS
+
 from doc_Creator import WORDDOCX
-from vuln_list import *
-from smart_deduplicator import smart_deduplicate_vulnerabilities
 from html_parser import HTMLParser
+from nessus_parser import NESSUS
+from smart_deduplicator import smart_deduplicate_vulnerabilities
+from translator import apply_translations
+from vuln_list import vulns_rus
+
+BASE_DIR = Path(__file__).resolve().parent
+
+_GROUP_RULES = {
+    'ssl_weak': {'26928', '78479', '58751', '81606', '94437', '89058', '69551'},
+    'ssl_wrong': {'45411', '15901', '124410'},
+    'cisco_ikev1_benigncertain': {'93736', '96802'},
+    'esxi_vulns': {'123518', '118885', '111759'},
+}
+_PLUGIN_TO_GROUP = {
+    pid: group_name
+    for group_name, pids in _GROUP_RULES.items()
+    for pid in pids
+}
+
 
 def convert_to_ip_based(vulns):
-    """تبدیل آسیب‌پذیری‌ها به فرمت بر اساس IP"""
+    """Group vulnerabilities by IP address and sort each host's findings by severity."""
     ip_based = {}
-    
+
     for plugin_id, vuln in vulns.items():
         targets = vuln.get('target', [])
         if isinstance(targets, str):
             targets = [targets]
-        
+
         for target in targets:
-            if ':' in target:
-                ip = target.split(':')[0]
-            else:
-                ip = target
-            
+            ip = target.split(':')[0] if ':' in target else target
+
             if ip not in ip_based:
                 ip_based[ip] = {
                     'ip': ip,
                     'vulnerabilities': []
                 }
-            
-            # کپی آسیب‌پذیری و اضافه کردن plugin_id
-            vuln_copy = vuln.copy()
+
+            vuln_copy = copy.deepcopy(vuln)
             vuln_copy['plugin_id'] = plugin_id
             ip_based[ip]['vulnerabilities'].append(vuln_copy)
-    
-    # مرتب‌سازی آسیب‌پذیری‌ها در هر IP بر اساس severity
+
     for ip_data in ip_based.values():
-        ip_data['vulnerabilities'].sort(key=lambda x: int(x.get('severity', '0')), reverse=True)
-    
+        ip_data['vulnerabilities'].sort(
+            key=lambda x: int(x.get('severity', '0') or 0),
+            reverse=True,
+        )
+
     return ip_based
 
-def group_vulns(group_type, plugID, vulns, vulns_rus):
-    """گروه‌بندی آسیب‌پذیری‌های مشابه"""
-    if not group_type in vulns.keys():
-        if 'cve' in vulns[plugID]:
-            cve = vulns[plugID]['cve']
-        else:
-            cve = ''
-        if cve != '':
-            vulns_rus[group_type]['cve'] = cve
-        vulns_rus[group_type]['target'] = vulns[plugID]['target']
-        vulns[group_type] = vulns_rus[group_type]
-        del vulns[plugID]
+
+def group_vulns(group_type, plug_id, vulns, translations_db):
+    """Group related plugins into a single summary entry without mutating the source DB."""
+    src = vulns[plug_id]
+    src_targets = list(src.get('target', []))
+    src_cve = src.get('cve', [])
+    if isinstance(src_cve, str):
+        src_cve = [src_cve] if src_cve else []
     else:
-        vulns[group_type]['target'].extend(vulns[plugID]['target'])
-        if 'cve' in vulns[plugID]:
-            cve = vulns[plugID]['cve']
-        else:
-            cve = ''
-        if 'cve' in vulns[group_type] and cve != '':
-            vulns[group_type]['cve'].extend(vulns[plugID]['cve'])
-        elif not 'cve' in vulns[group_type] and cve != '':
-            vulns[group_type]['cve'] = cve
-        del vulns[plugID]
+        src_cve = list(src_cve)
+
+    src_outputs = list(src.get('plugin_output', [])) if isinstance(src.get('plugin_output'), list) else (
+        [src['plugin_output']] if src.get('plugin_output') else []
+    )
+
+    if group_type not in vulns:
+        grouped = copy.deepcopy(translations_db[group_type])
+        grouped['target'] = src_targets
+        if src_cve:
+            grouped['cve'] = src_cve
+        if src_outputs:
+            grouped['plugin_output'] = src_outputs
+        grouped['_orig_pluginName'] = src.get('_orig_pluginName', src.get('pluginName', ''))
+        grouped['_orig_description'] = src.get('_orig_description', src.get('description', ''))
+        vulns[group_type] = grouped
+    else:
+        existing = vulns[group_type]
+        for t in src_targets:
+            if t not in existing['target']:
+                existing['target'].append(t)
+        if src_cve:
+            existing_cve = existing.get('cve', [])
+            if isinstance(existing_cve, str):
+                existing_cve = [existing_cve] if existing_cve else []
+            for c in src_cve:
+                if c not in existing_cve:
+                    existing_cve.append(c)
+            existing['cve'] = existing_cve
+        if src_outputs:
+            existing.setdefault('plugin_output', [])
+            for out in src_outputs:
+                if out not in existing['plugin_output']:
+                    existing['plugin_output'].append(out)
+
+    del vulns[plug_id]
     return vulns
 
-def process_nessus_file(nessus_file_path, template_path='Template.docx', report_mode='vuln', html_parser=None):
-    """Process a .nessus file and create docx report"""
-    
+
+def _resolve_template_path(template_path):
+    p = Path(template_path)
+    if p.exists():
+        return str(p)
+    fallback = BASE_DIR / template_path
+    if fallback.exists():
+        return str(fallback)
+    default_tpl = BASE_DIR / 'Template.docx'
+    if default_tpl.exists():
+        return str(default_tpl)
+    return str(p)
+
+
+def process_nessus_file(
+    nessus_file_path,
+    template_path='Template.docx',
+    report_mode='vuln',
+    html_parser=None,
+    output_path=None,
+    auto_translate=True,
+    deduplicate=True,
+):
+    """Process a .nessus file and create a Persian docx report."""
     print(f"\n🔄 Processing: {nessus_file_path}")
     print(f"📊 Report mode: {'Vulnerability-based' if report_mode == 'vuln' else 'IP-based'}")
-    
-    # خواندن فایل .nessus
+
     try:
-        with open(nessus_file_path, 'r', encoding='utf-8') as f:
+        with open(nessus_file_path, 'r', encoding='utf-8', errors='replace') as f:
             nessus_xml_content = f.read()
     except Exception as e:
         print(f"❌ Error reading file {nessus_file_path}: {e}")
         return False
-    
-    # شناسه‌های آسیب‌پذیری‌های گروهی
-    id_ssl_weak = ['26928', '78479', '58751', '81606', '94437', '89058', '69551']
-    id_ssl_wrong = ['45411', '15901', '124410']
-    id_cisco_ikev1_benigncertain = ['93736', '96802']
-    id_esxi_vulns = ['123518', '118885', '111759']
-    
+
+    resolved_template = _resolve_template_path(template_path)
+
     try:
-        # پارس کردن فایل Nessus
         nessus = NESSUS(nessus_xml_content)
         vulns = nessus.parse_nessus_by_vuln()
-        vulns_translated = vulns.copy()
+        vulns_translated = copy.deepcopy(vulns)
 
-        # ترجمه متن‌ها
+        # Preserve original English text for accurate service matching during deduplication
+        for v in vulns_translated.values():
+            v['_orig_pluginName'] = v.get('pluginName', '')
+            v['_orig_description'] = v.get('description', '')
+
+        # Group related plugin families prior to translation
+        for plug_id in list(vulns_translated.keys()):
+            group_type = _PLUGIN_TO_GROUP.get(plug_id)
+            if group_type and group_type in vulns_rus:
+                vulns_translated = group_vulns(group_type, plug_id, vulns_translated, vulns_rus)
+
         print("🔤 Translating texts...")
-        for plugID in vulns.keys():
-            for rusplugID in vulns_rus:
-                if plugID == rusplugID:
-                    vulns_translated[plugID]['pluginName'] = vulns_rus[rusplugID]['pluginName']
-                    vulns_translated[plugID]['description'] = vulns_rus[rusplugID]['description']
-                    vulns_translated[plugID]['solution'] = vulns_rus[rusplugID]['solution']
-                    if 'see_also' in vulns_rus[rusplugID]:
-                        vulns_translated[plugID]['see_also'] = vulns_rus[rusplugID]['see_also']
-                    if 'severity' in vulns_rus[rusplugID]:
-                        vulns_translated[plugID]['severity'] = vulns_rus[rusplugID]['severity']
-                    break
-                if plugID in id_ssl_weak:
-                    vulns_translated = group_vulns('ssl_weak', plugID, vulns_translated, vulns_rus)
-                    break
-                elif plugID in id_ssl_wrong:
-                    vulns_translated = group_vulns('ssl_wrong', plugID, vulns_translated, vulns_rus)
-                    break
-                elif plugID in id_cisco_ikev1_benigncertain:
-                    vulns_translated = group_vulns('cisco_ikev1_benigncertain', plugID, vulns_translated, vulns_rus)
-                    break
-                elif plugID in id_esxi_vulns:
-                    vulns_translated = group_vulns('esxi_vulns', plugID, vulns_translated, vulns_rus)
-                    break
+        apply_translations(vulns_translated, auto_translate=auto_translate, skip_info=True)
 
-        # مرتب‌سازی آسیب‌پذیری‌ها
         print("📊 Sorting vulnerabilities...")
-        sorted_rus_vulns = {}
-        for i in sorted(vulns_translated, key=lambda i:vulns_translated[i]['severity'], reverse=True):
-            sorted_rus_vulns[i] = vulns_translated[i]
+        sorted_rus_vulns = dict(
+            sorted(
+                vulns_translated.items(),
+                key=lambda item: int(item[1].get('severity', '0') or 0),
+                reverse=True,
+            )
+        )
 
-        # حذف تکراری‌ها
-        print("🔍 Removing duplicate vulnerabilities...")
-        deduplicated_vulns = smart_deduplicate_vulnerabilities(sorted_rus_vulns)
-
-        # تعیین مسیر خروجی
-        nessus_path = Path(nessus_file_path)
-        output_dir = nessus_path.parent
-        base_name = nessus_path.stem
-        
-        if report_mode == 'ip':
-            output_file = output_dir / f"{base_name}_ip_based_report_v3.docx"
+        if deduplicate:
+            print("🔍 Removing duplicate vulnerabilities...")
+            final_vulns = smart_deduplicate_vulnerabilities(sorted_rus_vulns)
         else:
-            output_file = output_dir / f"{base_name}_vuln_based_report_v3.docx"
+            final_vulns = sorted_rus_vulns
 
-        # ایجاد گزارش با Template
+        if output_path:
+            output_file = Path(output_path)
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            nessus_path = Path(nessus_file_path)
+            output_dir = nessus_path.parent
+            base_name = nessus_path.stem
+            if report_mode == 'ip':
+                output_file = output_dir / f"{base_name}_ip_based_report_v3.docx"
+            else:
+                output_file = output_dir / f"{base_name}_vuln_based_report_v3.docx"
+
         print("📄 Creating Word report...")
-        docx = WORDDOCX(template_path)
-        
+        docx = WORDDOCX(resolved_template)
+
         if report_mode == 'ip':
-            # تبدیل به فرمت IP-based
-            ip_based_vulns = convert_to_ip_based(deduplicated_vulns)
+            ip_based_vulns = convert_to_ip_based(final_vulns)
             docx.create_nessus_docx_ip_based(str(output_file), ip_based_vulns, html_parser)
         else:
-            # حالت پیش‌فرض (vuln-based)
-            docx.create_nessus_docx(str(output_file), deduplicated_vulns)
+            docx.create_nessus_docx(str(output_file), final_vulns)
 
         print(f"✅ Report created: {output_file}")
-        return True
-        
+        return str(output_file)
+
     except Exception as e:
         print(f"❌ Error processing file {nessus_file_path}: {e}")
         return False
 
+
 def main():
-    """Process all .nessus files in the specified directory"""
-    
-    # Command line argument setup
+    """Process all .nessus files in the specified directory."""
     parser = argparse.ArgumentParser(
         description="🚀 Batch processing of Nessus files and merging with Template",
         formatter_class=argparse.RawTextHelpFormatter,
@@ -171,140 +212,136 @@ def main():
   python batch_merge_reports.py                          # Process 'report list' folder (vuln mode)
   python batch_merge_reports.py --vuln                   # Vulnerability-based report (default)
   python batch_merge_reports.py --ip                     # IP-based report
-  python batch_merge_reports.py -d "naft" --ip           # Process naft folder with IP-based report
+  python batch_merge_reports.py -d "scans" --ip          # Process scans folder with IP-based report
   python batch_merge_reports.py -d . -t "MyTemplate.docx" --vuln # Process current folder
-  python batch_merge_reports.py -d "naft" --ip --advancedip --html-file "C:/path/to/naft esf.html" # With computer names
-        """
+  python batch_merge_reports.py -d "scans" --ip --advancedip --html-file "C:/path/to/hosts.html"
+        """,
     )
-    
+
     parser.add_argument(
-        '-d', '--directory', 
+        '-d', '--directory',
         metavar='PATH',
-        type=str, 
+        type=str,
         default='report list',
-        help='Directory path for searching .nessus files (default: "report list")'
+        help='Directory path for searching .nessus files (default: "report list")',
     )
-    
     parser.add_argument(
         '-t', '--template',
         metavar='TEMPLATE.docx',
         type=str,
         default='Template.docx',
-        help='Path to Template.docx file (default: "Template.docx")'
+        help='Path to Template.docx file (default: "Template.docx")',
     )
-    
     parser.add_argument(
         '-r', '--recursive',
         action='store_true',
         default=True,
-        help='Recursive search in subdirectories (default: enabled)'
+        help='Recursive search in subdirectories (default: enabled)',
     )
-    
     parser.add_argument(
         '--vuln',
         action='store_true',
-        help='Vulnerability-based report (default) - each vulnerability gets its own table'
+        help='Vulnerability-based report (default) - each vulnerability gets its own table',
     )
-    
     parser.add_argument(
         '--ip',
         action='store_true',
-        help='IP-based report - each IP gets a separate table with all its vulnerabilities'
+        help='IP-based report - each IP gets a separate table with all its vulnerabilities',
     )
-    
     parser.add_argument(
         '--advancedip',
         action='store_true',
-        help='Use computer names from HTML file'
+        help='Use computer names from HTML file',
     )
-    
     parser.add_argument(
         '--html-file',
         type=str,
-        help='Path to HTML file for extracting computer names'
+        help='Path to HTML file for extracting computer names',
     )
-    
+    parser.add_argument(
+        '--no-translate',
+        action='store_true',
+        help='Disable online auto-translation for plugins outside the local database',
+    )
+    parser.add_argument(
+        '--no-dedup',
+        action='store_true',
+        help='Disable smart deduplication',
+    )
+
     args = parser.parse_args()
-    
-    # تعیین حالت گزارش
-    if args.ip:
-        report_mode = 'ip'
-    else:
-        report_mode = 'vuln'  # پیش‌فرض
-    
+    report_mode = 'ip' if args.ip else 'vuln'
+
     print("🚀 Starting batch processing of Nessus files...")
     print(f"📂 Search directory: {args.directory}")
     print(f"📄 Template: {args.template}")
     print(f"📊 Report mode: {'IP-based' if report_mode == 'ip' else 'Vulnerability-based'}")
-    
-    # بررسی و بارگذاری فایل HTML (اگر درخواست شده باشد)
+
     html_parser = None
     if args.advancedip:
         if not args.html_file:
             print("❌ For using --advancedip, --html-file must also be specified!")
             return
-        
         html_file_path = Path(args.html_file)
         if not html_file_path.exists():
             print(f"❌ HTML file not found: {html_file_path}")
             return
-        
         print(f"📄 Loading HTML file: {html_file_path}")
         html_parser = HTMLParser(str(html_file_path))
-    
-    # بررسی وجود پوشه
+
     search_dir = Path(args.directory)
     if not search_dir.exists():
         print(f"❌ Directory '{args.directory}' not found!")
         return
-    
-    # جستجوی فایل‌های .nessus
+
     if args.recursive:
         nessus_files = list(search_dir.rglob("*.nessus"))
-        print(f"🔍 Recursive search in all subdirectories...")
+        print("🔍 Recursive search in all subdirectories...")
     else:
         nessus_files = list(search_dir.glob("*.nessus"))
-        print(f"🔍 Search only in main directory...")
-    
+        print("🔍 Search only in main directory...")
+
     if not nessus_files:
         print(f"❌ No .nessus files found in '{args.directory}'!")
         return
-    
+
     print(f"📁 {len(nessus_files)} .nessus files found:")
     for i, nessus_file in enumerate(nessus_files, 1):
         print(f"  {i:2d}. {nessus_file}")
-    
-    # بررسی وجود Template
-    template_path = Path(args.template)
-    if not template_path.exists():
+
+    resolved_template = Path(_resolve_template_path(args.template))
+    if not resolved_template.exists():
         print(f"❌ Template file '{args.template}' not found!")
         return
-    
-    print(f"\n✅ Template found: {template_path}")
-    
-    successful = 0
+
+    print(f"\n✅ Template found: {resolved_template}")
+
+    generated_files = []
     failed = 0
-    
-    # پردازش هر فایل
+
     for nessus_file in nessus_files:
-        if process_nessus_file(str(nessus_file), str(template_path), report_mode, html_parser):
-            successful += 1
+        res = process_nessus_file(
+            str(nessus_file),
+            str(resolved_template),
+            report_mode=report_mode,
+            html_parser=html_parser,
+            auto_translate=not args.no_translate,
+            deduplicate=not args.no_dedup,
+        )
+        if res:
+            generated_files.append(res)
         else:
             failed += 1
-    
-    print(f"\n🎉 Processing completed!")
-    print(f"✅ Successful: {successful} files")
+
+    print("\n🎉 Processing completed!")
+    print(f"✅ Successful: {len(generated_files)} files")
     print(f"❌ Failed: {failed} files")
-    
-    if successful > 0:
-        print(f"\n📋 Generated files:")
-        for nessus_file in nessus_files:
-            nessus_path = Path(nessus_file)
-            output_dir = nessus_path.parent
-            base_name = nessus_path.stem
-            final_file = output_dir / f"{base_name}_merged_report_final.docx"
-            if final_file.exists():
-                print(f"  ✅ {final_file}")
+
+    if generated_files:
+        print("\n📋 Generated files:")
+        for gen_path in generated_files:
+            print(f"  ✅ {gen_path}")
+
 
 if __name__ == "__main__":
     main()

@@ -39,23 +39,24 @@ class NESSUS:
                     for report_item in report_host:
                         if 'pluginName' in report_item.attrib:
                             vulner_struct = {
-                                'port': report_item.attrib['port'],
-                                'pluginName': report_item.attrib['pluginName'],
-                                'pluginFamily': report_item.attrib['pluginFamily'],
-                                'pluginID': report_item.attrib['pluginID'],
-                                'svc_name': report_item.attrib['svc_name'],
-                                'protocol': report_item.attrib['protocol'],
-                                'severity': report_item.attrib['severity'],
+                                'host': report_host.attrib.get('name', ''),
+                                'port': report_item.attrib.get('port', '0'),
+                                'pluginName': report_item.attrib.get('pluginName', ''),
+                                'pluginFamily': report_item.attrib.get('pluginFamily', ''),
+                                'pluginID': report_item.attrib.get('pluginID', ''),
+                                'svc_name': report_item.attrib.get('svc_name', ''),
+                                'protocol': report_item.attrib.get('protocol', ''),
+                                'severity': report_item.attrib.get('severity', '0'),
                             }
                             # خواندن پارامترهای داخلی
                             for param in report_item:
                                 if param.tag == "risk_factor":
-                                    vulner_struct['host'] = report_host.attrib['name']
                                     vulner_struct['riskFactor'] = param.text
                                 elif param.tag == "plugin_output":
-                                    vulner_struct.setdefault("plugin_output", [])
-                                    if param.text not in vulner_struct["plugin_output"]:
-                                        vulner_struct["plugin_output"].append(param.text)
+                                    if param.text:
+                                        vulner_struct.setdefault("plugin_output", [])
+                                        if param.text not in vulner_struct["plugin_output"]:
+                                            vulner_struct["plugin_output"].append(param.text)
                                 else:
                                     if param.tag not in self.single_params:
                                         vulner_struct.setdefault(param.tag, [])
@@ -101,22 +102,23 @@ class NESSUS:
                         
                         if 'pluginName' in report_item.attrib:
                             vulner_struct = {
-                                'port': report_item.attrib['port'],
-                                'pluginName': report_item.attrib['pluginName'],
-                                'pluginFamily': report_item.attrib['pluginFamily'],
-                                'pluginID': report_item.attrib['pluginID'],
-                                'svc_name': report_item.attrib['svc_name'],
-                                'protocol': report_item.attrib['protocol'],
-                                'severity': report_item.attrib['severity'],
+                                'host': report_host.attrib.get('name', ''),
+                                'port': report_item.attrib.get('port', '0'),
+                                'pluginName': report_item.attrib.get('pluginName', ''),
+                                'pluginFamily': report_item.attrib.get('pluginFamily', ''),
+                                'pluginID': report_item.attrib.get('pluginID', ''),
+                                'svc_name': report_item.attrib.get('svc_name', ''),
+                                'protocol': report_item.attrib.get('protocol', ''),
+                                'severity': report_item.attrib.get('severity', '0'),
                             }
                             for param in report_item:
                                 if param.tag == "risk_factor":
-                                    vulner_struct['host'] = report_host.attrib['name']
                                     vulner_struct['riskFactor'] = param.text
                                 elif param.tag == "plugin_output":
-                                    vulner_struct.setdefault("plugin_output", [])
-                                    if param.text not in vulner_struct["plugin_output"]:
-                                        vulner_struct["plugin_output"].append(param.text)
+                                    if param.text:
+                                        vulner_struct.setdefault("plugin_output", [])
+                                        if param.text not in vulner_struct["plugin_output"]:
+                                            vulner_struct["plugin_output"].append(param.text)
                                 else:
                                     if param.tag not in self.single_params:
                                         vulner_struct.setdefault(param.tag, [])
@@ -142,19 +144,13 @@ class NESSUS:
                             # اگر pluginID قبلا ثبت نشده، ایجاد ورودی جدید
                             if vulner_struct['pluginID'] not in vulns:
                                 # تبدیل مقادیر به لیست برای ترکیب نهایی
-                                if 'host_fqdn' in vulner_struct:
+                                if 'host_fqdn' in vulner_struct and vulner_struct['host_fqdn']:
                                     vulner_struct['host_fqdn'] = [vulner_struct['host_fqdn']]
                                 else:
                                     vulner_struct['host_fqdn'] = []
-                                if 'plugin_output' in vulner_struct:
-                                    vulner_struct['plugin_output'] = [vulner_struct['plugin_output']]
-                                else:
-                                    vulner_struct['plugin_output'] = []
+                                vulner_struct['plugin_output'] = list(vulner_struct.get('plugin_output', []))
 
-                                if port == '0':
-                                    target = host
-                                else:
-                                    target = f"{host}:{port}/{protocol}"
+                                target = host if port == '0' else f"{host}:{port}/{protocol}"
 
                                 vulner_struct['host'] = [host]
                                 vulner_struct['port'] = [port]
@@ -164,19 +160,21 @@ class NESSUS:
                                 vulns[vulner_struct['pluginID']] = vulner_struct
                             else:
                                 # افزودن اطلاعات جدید به ورودی قبلی
-                                vulns[vulner_struct['pluginID']]['host'].append(host)
-                                vulns[vulner_struct['pluginID']]['port'].append(port)
-                                vulns[vulner_struct['pluginID']]['protocol'].append(protocol)
+                                existing = vulns[vulner_struct['pluginID']]
+                                existing['host'].append(host)
+                                existing['port'].append(port)
+                                existing['protocol'].append(protocol)
 
-                                if port == '0':
-                                    target = host
-                                else:
-                                    target = f"{host}:{port}/{protocol}"
-                                vulns[vulner_struct['pluginID']]['target'].append(target)
+                                target = host if port == '0' else f"{host}:{port}/{protocol}"
+                                if target not in existing['target']:
+                                    existing['target'].append(target)
 
-                                if 'host_fqdn' in vulner_struct:
-                                    vulns[vulner_struct['pluginID']]['host_fqdn'].append(vulner_struct['host_fqdn'])
-                                if 'plugin_output' in vulner_struct:
-                                    vulns[vulner_struct['pluginID']]['plugin_output'].append(vulner_struct['plugin_output'])
+                                if vulner_struct.get('host_fqdn'):
+                                    fqdn = vulner_struct['host_fqdn']
+                                    if fqdn not in existing['host_fqdn']:
+                                        existing['host_fqdn'].append(fqdn)
+                                for out_item in vulner_struct.get('plugin_output', []):
+                                    if out_item and out_item not in existing['plugin_output']:
+                                        existing['plugin_output'].append(out_item)
 
         return vulns

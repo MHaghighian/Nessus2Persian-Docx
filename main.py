@@ -1,107 +1,114 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import os, requests, argparse, time
-from argparse import RawTextHelpFormatter
-from nessus_parser import NESSUS
+
+import argparse
+import copy
+from pathlib import Path
+
 from doc_Creator import WORDDOCX
-from vuln_list import *
+from nessus_parser import NESSUS
+from translator import apply_translations
+from vuln_list import vulns_rus
 
-requests.packages.urllib3.disable_warnings()
+_GROUP_RULES = {
+    'ssl_weak': {'26928', '78479', '58751', '81606', '94437', '89058', '69551'},
+    'ssl_wrong': {'45411', '15901', '124410'},
+    'cisco_ikev1_benigncertain': {'93736', '96802'},
+    'esxi_vulns': {'123518', '118885', '111759'},
+}
+_PLUGIN_TO_GROUP = {
+    pid: group_name
+    for group_name, pids in _GROUP_RULES.items()
+    for pid in pids
+}
 
-## PARSING ARGS
-parser = argparse.ArgumentParser(description="\033[1mNessus report parser\033[0m", formatter_class=RawTextHelpFormatter, epilog="\033[1mExample:\033[0m ./script.py -i report.nessus -o output.docx")
-parser.add_argument('-i', '--input', metavar='report.nessus', type=str, help="Input nessus file")
-parser.add_argument('-o', '--output', metavar='output.docx', type=str, help="Output report file")
-parser.add_argument('-t', '--template', metavar='template.docx', type=str, default='template.docx', help="Template of report file")
-args = parser.parse_args()
-## END ARGS
 
-## GLOBAL VARS
-nessus_filename = args.input
-report_filename = args.output
-template_filename = args.template
+def group_vulns(group_type, plug_id, vulns, translations_db):
+    src = vulns[plug_id]
+    src_targets = list(src.get('target', []))
+    src_cve = src.get('cve', [])
+    if isinstance(src_cve, str):
+        src_cve = [src_cve] if src_cve else []
+    else:
+        src_cve = list(src_cve)
 
-if nessus_filename == '':
-	print("Input nessus report filename can not be empty")
-	exit()
-if report_filename == '':
-	print("Output docx report filename can not be empty")
-	exit()
+    if group_type not in vulns:
+        grouped = copy.deepcopy(translations_db[group_type])
+        grouped['target'] = src_targets
+        if src_cve:
+            grouped['cve'] = src_cve
+        vulns[group_type] = grouped
+    else:
+        existing = vulns[group_type]
+        for t in src_targets:
+            if t not in existing['target']:
+                existing['target'].append(t)
+        if src_cve:
+            existing_cve = existing.get('cve', [])
+            if isinstance(existing_cve, str):
+                existing_cve = [existing_cve] if existing_cve else []
+            for c in src_cve:
+                if c not in existing_cve:
+                    existing_cve.append(c)
+            existing['cve'] = existing_cve
 
-with open(nessus_filename, 'r') as f:
-	nessus_xml_content = f.read()
+    del vulns[plug_id]
+    return vulns
 
-id_ssl_weak = ['26928', '78479', '58751', '81606', '94437', '89058', '69551']
-id_ssl_wrong = ['45411', '15901', '124410']
-id_cisco_ikev1_benigncertain = ['93736', '96802']
-id_cisco_ios_vulns = ['']
-id_esxi_vulns = ['123518', '118885', '111759']
-docx = WORDDOCX(template_filename)
-## END VARS
-
-def group_vulns(group_type, plugID, vulns, vulns_rus):
-	if not group_type in vulns.keys():
-		if 'cve' in vulns[plugID]:
-			cve = vulns[plugID]['cve']
-		else:
-			cve = ''
-		if cve != '':
-			vulns_rus[group_type]['cve'] = cve
-		vulns_rus[group_type]['target'] = vulns[plugID]['target']
-		vulns[group_type] = vulns_rus[group_type]
-		del vulns[plugID]
-	else:
-		vulns[group_type]['target'].extend(vulns[plugID]['target'])
-		if 'cve' in vulns[plugID]:
-			cve = vulns[plugID]['cve']
-		else:
-			cve = ''
-		if 'cve' in vulns[group_type] and cve != '':
-			vulns[group_type]['cve'].extend(vulns[plugID]['cve'])
-		elif not 'cve' in vulns[group_type] and cve != '':
-			vulns[group_type]['cve'] = cve
-		del vulns[plugID]
-	return vulns
 
 def main():
-	print("(*) Nessus file processing")
-	nessus = NESSUS(nessus_xml_content)
-	print("(*) Nessus file parsing")
-	# vulns_by_host_plug = nessus.parse_nessus_by_host_plug()
-	vulns = nessus.parse_nessus_by_vuln()
-	vulns_translated = vulns.copy()
+    parser = argparse.ArgumentParser(
+        description="Nessus report parser",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Example: python main.py -i report.nessus -o output.docx -t Template.docx",
+    )
+    parser.add_argument('-i', '--input', metavar='report.nessus', type=str, required=True, help="Input nessus file")
+    parser.add_argument('-o', '--output', metavar='output.docx', type=str, required=True, help="Output report file")
+    parser.add_argument('-t', '--template', metavar='Template.docx', type=str, default='Template.docx', help="Template of report file")
+    parser.add_argument('--no-translate', action='store_true', help="Disable online auto-translation")
+    args = parser.parse_args()
 
-	print('(*) Text translation')
-	for plugID in vulns.keys():
-		for rusplugID in vulns_rus:
-			if plugID == rusplugID:
-				vulns_translated[plugID]['pluginName'] = vulns_rus[rusplugID]['pluginName']
-				vulns_translated[plugID]['description'] = vulns_rus[rusplugID]['description']
-				vulns_translated[plugID]['solution'] = vulns_rus[rusplugID]['solution']
-				if 'see_also' in vulns_rus[rusplugID]:
-					vulns_translated[plugID]['see_also'] = vulns_rus[rusplugID]['see_also']
-				if 'severity' in vulns_rus[rusplugID]:
-					vulns_translated[plugID]['severity'] = vulns_rus[rusplugID]['severity']
-				break
-			if plugID in id_ssl_weak:
-				vulns_translated = group_vulns('ssl_weak', plugID, vulns_translated, vulns_rus)
-				break
-			elif plugID in id_ssl_wrong:
-				vulns_translated = group_vulns('ssl_wrong', plugID, vulns_translated, vulns_rus)
-				break
-			elif plugID in id_cisco_ikev1_benigncertain:
-				vulns_translated = group_vulns('cisco_ikev1_benigncertain', plugID, vulns_translated, vulns_rus)
-				break
-			elif plugID in id_esxi_vulns:
-				vulns_translated = group_vulns('esxi_vulns', plugID, vulns_translated, vulns_rus)
-				break
+    if not args.input.strip() or not args.output.strip():
+        print("Input and output filenames cannot be empty")
+        return
 
-	print("(*) Vulns sorting")
-	sorted_rus_vulns = {}
-	for i in sorted(vulns_translated, key=lambda i:vulns_translated[i]['severity'], reverse=True):
-		sorted_rus_vulns[i] = vulns_translated[i]
+    template_path = Path(args.template)
+    if not template_path.exists():
+        fallback = Path(__file__).resolve().parent / args.template
+        if fallback.exists():
+            template_path = fallback
 
-	print('(*) Document creating')
-	docx.create_nessus_docx(report_filename, sorted_rus_vulns)
+    with open(args.input, 'r', encoding='utf-8', errors='replace') as f:
+        nessus_xml_content = f.read()
 
-if __name__ == "__main__" : main()
+    docx = WORDDOCX(str(template_path))
+
+    print("(*) Nessus file processing")
+    nessus = NESSUS(nessus_xml_content)
+    print("(*) Nessus file parsing")
+    vulns = nessus.parse_nessus_by_vuln()
+    vulns_translated = copy.deepcopy(vulns)
+
+    print("(*) Text translation")
+    for plug_id in list(vulns_translated.keys()):
+        group_type = _PLUGIN_TO_GROUP.get(plug_id)
+        if group_type and group_type in vulns_rus:
+            vulns_translated = group_vulns(group_type, plug_id, vulns_translated, vulns_rus)
+
+    apply_translations(vulns_translated, auto_translate=not args.no_translate, skip_info=True)
+
+    print("(*) Vulns sorting")
+    sorted_rus_vulns = dict(
+        sorted(
+            vulns_translated.items(),
+            key=lambda item: int(item[1].get('severity', '0') or 0),
+            reverse=True,
+        )
+    )
+
+    print("(*) Document creating")
+    docx.create_nessus_docx(args.output, sorted_rus_vulns)
+
+
+if __name__ == "__main__":
+    main()

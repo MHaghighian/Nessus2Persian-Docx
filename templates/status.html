@@ -1,74 +1,65 @@
 {% extends "base.html" %}
 
-{% block title %}Processing Status - Nessus2Persian-Docx{% endblock %}
+{% block title %}{{ t.page_status_title }}{% endblock %}
 
 {% block content %}
 <div class="row">
     <div class="col-12">
         <div class="card status-card">
             <div class="card-header">
-                <h3><i class="fas fa-cogs"></i> Processing Status</h3>
-                <p class="mb-0">Processing ID: <code>{{ processing_id }}</code></p>
+                <h3><i class="fas fa-cogs"></i> {{ t.status_header }}</h3>
+                <p class="mb-0">{{ t.processing_id_label }} <code>{{ processing_id }}</code></p>
             </div>
             <div class="card-body">
-                <!-- Status Display -->
                 <div id="status-display">
                     <div class="text-center">
-                        <div class="loading-spinner mb-3"></div>
-                        <h4 id="status-text">Initializing...</h4>
-                        <p id="status-details" class="text-muted">Please wait while we process your files...</p>
+                        <div id="loading-spinner" class="loading-spinner mb-3"></div>
+                        <h4 id="status-text">{{ t.initializing }}</h4>
+                        <p id="status-details" class="text-muted">{{ t.please_wait }}</p>
                     </div>
                 </div>
 
-                <!-- Progress Bar -->
                 <div class="mb-4">
                     <div class="d-flex justify-content-between mb-2">
                         <span id="progress-text">0%</span>
-                        <span id="progress-details">0 / 0 files processed</span>
+                        <span id="progress-details">0 / 0 {{ t.files_processed_suffix }}</span>
                     </div>
                     <div class="progress">
                         <div id="progress-bar" class="progress-bar" role="progressbar" style="width: 0%"></div>
                     </div>
                 </div>
 
-                <!-- Results Section (hidden initially) -->
                 <div id="results-section" style="display: none;">
                     <div class="row">
-                        <div class="col-md-6">
-                            <h5><i class="fas fa-file-alt"></i> Generated Reports</h5>
-                            <div id="reports-list" class="list-group">
-                                <!-- Reports will be populated here -->
-                            </div>
+                        <div class="col-md-6 mb-3">
+                            <h5><i class="fas fa-file-alt"></i> {{ t.generated_reports }}</h5>
+                            <div id="reports-list" class="list-group"></div>
                         </div>
-                        <div class="col-md-6">
-                            <h5><i class="fas fa-exclamation-triangle"></i> Errors (if any)</h5>
-                            <div id="errors-list" class="list-group">
-                                <!-- Errors will be populated here -->
-                            </div>
+                        <div class="col-md-6 mb-3">
+                            <h5><i class="fas fa-exclamation-triangle"></i> {{ t.errors_title }}</h5>
+                            <div id="errors-list" class="list-group"></div>
                         </div>
                     </div>
 
-                    <!-- Download Section -->
                     <div class="text-center mt-4">
                         <div id="download-section" style="display: none;">
                             <a id="download-btn" href="#" class="btn btn-success btn-lg">
-                                <i class="fas fa-download"></i> Download All Reports (ZIP)
+                                <i class="fas fa-download"></i> {{ t.download_zip }}
                             </a>
                             <p class="text-muted mt-2">
                                 <i class="fas fa-info-circle"></i>
-                                The ZIP file contains all generated reports, original files, and a processing summary.
+                                {{ t.zip_contents_note }}
                             </p>
                         </div>
                     </div>
                 </div>
 
-                <!-- Action Buttons -->
                 <div class="text-center mt-4">
                     <a href="{{ url_for('index') }}" class="btn btn-primary">
-                        <i class="fas fa-arrow-left"></i> Back to Upload
+                        <i class="fas fa-arrow-left"></i> {{ t.back_to_upload }}
                     </a>
                     <button id="cleanup-btn" class="btn btn-warning" style="display: none;" onclick="cleanupFiles()">
-                        <i class="fas fa-trash"></i> Cleanup Files
+                        <i class="fas fa-trash"></i> {{ t.cleanup_files }}
                     </button>
                 </div>
             </div>
@@ -80,9 +71,22 @@
 {% block scripts %}
 <script>
     const processingId = '{{ processing_id }}';
-    let statusCheckInterval;
+    const T_STATUS = {{ {
+        'processingFiles': t.processing_files,
+        'processingFileOf': t.processing_file_of,
+        'processingCompleted': t.processing_completed,
+        'successfullyProcessed': t.successfully_processed,
+        'processingFailed': t.processing_failed,
+        'sessionNotFound': t.session_not_found,
+        'failedCheckStatus': t.failed_check_status,
+        'filesProcessedSuffix': t.files_processed_suffix,
+        'noReports': t.no_reports_generated,
+        'noErrors': t.no_errors,
+        'downloadFile': t.download_this_file,
+        'confirmCleanup': t.confirm_cleanup,
+        'sourceLabel': t.source_label,
+    }|tojson }};
 
-    // Start checking status
     checkStatus();
 
     function checkStatus() {
@@ -90,52 +94,55 @@
             .then(response => response.json())
             .then(data => {
                 updateStatus(data);
-                
+
                 if (data.status === 'processing') {
-                    // Continue checking
-                    setTimeout(checkStatus, 2000);
+                    setTimeout(checkStatus, 1500);
                 } else if (data.status === 'completed') {
-                    // Show results
                     showResults(data);
-                    clearInterval(statusCheckInterval);
                 } else if (data.status === 'error') {
-                    // Show error
                     showError(data.error);
-                    clearInterval(statusCheckInterval);
+                } else if (data.status === 'not_found') {
+                    showError(T_STATUS.sessionNotFound);
                 }
             })
             .catch(error => {
                 console.error('Error checking status:', error);
-                showError('Failed to check processing status');
+                showError(T_STATUS.failedCheckStatus);
             });
     }
 
     function updateStatus(data) {
+        const spinner = document.getElementById('loading-spinner');
         const statusText = document.getElementById('status-text');
         const statusDetails = document.getElementById('status-details');
         const progressBar = document.getElementById('progress-bar');
         const progressText = document.getElementById('progress-text');
         const progressDetails = document.getElementById('progress-details');
 
-        // Update status text
         if (data.status === 'processing') {
-            statusText.textContent = 'Processing Files...';
-            statusDetails.textContent = `Processing file ${data.files_processed + 1} of ${data.total_files}`;
+            spinner.style.display = 'inline-block';
+            statusText.textContent = T_STATUS.processingFiles;
+            const total = data.total_files || 0;
+            const current = Math.min((data.files_processed || 0) + 1, total);
+            statusDetails.textContent = total
+                ? T_STATUS.processingFileOf.replace('{current}', current).replace('{total}', total)
+                : T_STATUS.processingFiles;
         } else if (data.status === 'completed') {
-            statusText.textContent = 'Processing Completed!';
-            statusDetails.textContent = `Successfully processed ${data.files_processed} files`;
-        } else if (data.status === 'error') {
-            statusText.textContent = 'Processing Failed';
-            statusDetails.textContent = data.error || 'An error occurred during processing';
+            spinner.style.display = 'none';
+            statusText.textContent = T_STATUS.processingCompleted;
+            statusDetails.textContent = T_STATUS.successfullyProcessed.replace('{count}', data.files_processed);
+        } else if (data.status === 'error' || data.status === 'not_found') {
+            spinner.style.display = 'none';
+            statusText.textContent = T_STATUS.processingFailed;
+            statusDetails.textContent = data.error || T_STATUS.sessionNotFound;
         }
 
-        // Update progress
         const progress = data.progress || 0;
         progressBar.style.width = `${progress}%`;
         progressText.textContent = `${progress}%`;
-        
+
         if (data.files_processed !== undefined && data.total_files !== undefined) {
-            progressDetails.textContent = `${data.files_processed} / ${data.total_files} files processed`;
+            progressDetails.textContent = `${data.files_processed} / ${data.total_files} ${T_STATUS.filesProcessedSuffix}`;
         }
     }
 
@@ -146,65 +153,74 @@
         const downloadSection = document.getElementById('download-section');
         const cleanupBtn = document.getElementById('cleanup-btn');
 
-        // Show reports
+        reportsList.innerHTML = '';
         if (data.output_files && data.output_files.length > 0) {
-            reportsList.innerHTML = '';
             data.output_files.forEach(file => {
                 const reportItem = document.createElement('div');
-                reportItem.className = 'list-group-item';
-                reportItem.innerHTML = `
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <i class="fas fa-file-${getFileIcon(file.type)} text-${getFileColor(file.type)}"></i>
-                            <strong>${file.name}</strong>
-                            <br><small class="text-muted">${file.type} - Source: ${file.source}</small>
-                        </div>
-                    </div>
-                `;
+                reportItem.className = 'list-group-item d-flex justify-content-between align-items-center';
+
+                const infoDiv = document.createElement('div');
+                const icon = document.createElement('i');
+                icon.className = `fas fa-file-${getFileIcon(file.type)} text-${getFileColor(file.type)} me-2`;
+                const titleEl = document.createElement('strong');
+                titleEl.textContent = file.name;
+                const metaEl = document.createElement('small');
+                metaEl.className = 'text-muted d-block';
+                metaEl.textContent = `${file.type} - ${T_STATUS.sourceLabel} ${file.source}`;
+
+                infoDiv.appendChild(icon);
+                infoDiv.appendChild(titleEl);
+                infoDiv.appendChild(metaEl);
+
+                const dlLink = document.createElement('a');
+                dlLink.className = 'btn btn-sm btn-outline-success ms-2';
+                dlLink.href = `/download/${encodeURIComponent(processingId)}/${encodeURIComponent(file.name)}`;
+                dlLink.innerHTML = '<i class="fas fa-download"></i>';
+                dlLink.title = T_STATUS.downloadFile;
+
+                reportItem.appendChild(infoDiv);
+                reportItem.appendChild(dlLink);
                 reportsList.appendChild(reportItem);
             });
         } else {
-            reportsList.innerHTML = '<div class="list-group-item text-muted">No reports generated</div>';
+            const emptyItem = document.createElement('div');
+            emptyItem.className = 'list-group-item text-muted';
+            emptyItem.textContent = T_STATUS.noReports;
+            reportsList.appendChild(emptyItem);
         }
 
-        // Show errors
+        errorsList.innerHTML = '';
         if (data.errors && data.errors.length > 0) {
-            errorsList.innerHTML = '';
             data.errors.forEach(error => {
                 const errorItem = document.createElement('div');
                 errorItem.className = 'list-group-item list-group-item-danger';
-                errorItem.innerHTML = `
-                    <i class="fas fa-exclamation-triangle"></i>
-                    ${error}
-                `;
+                const icon = document.createElement('i');
+                icon.className = 'fas fa-exclamation-triangle me-2';
+                errorItem.appendChild(icon);
+                errorItem.appendChild(document.createTextNode(String(error)));
                 errorsList.appendChild(errorItem);
             });
         } else {
-            errorsList.innerHTML = '<div class="list-group-item text-success">No errors occurred</div>';
+            const okItem = document.createElement('div');
+            okItem.className = 'list-group-item text-success';
+            okItem.textContent = T_STATUS.noErrors;
+            errorsList.appendChild(okItem);
         }
 
-        // Show download section if ZIP file is available
         if (data.zip_file) {
             const downloadBtn = document.getElementById('download-btn');
-            downloadBtn.href = `/download/${processingId}`;
+            downloadBtn.href = `/download/${encodeURIComponent(processingId)}`;
             downloadSection.style.display = 'block';
         }
 
-        // Show cleanup button
         cleanupBtn.style.display = 'inline-block';
-
-        // Show results section
         resultsSection.style.display = 'block';
     }
 
     function showError(error) {
-        const statusText = document.getElementById('status-text');
-        const statusDetails = document.getElementById('status-details');
-        
-        statusText.textContent = 'Processing Failed';
-        statusDetails.textContent = error;
-        
-        // Show cleanup button
+        document.getElementById('loading-spinner').style.display = 'none';
+        document.getElementById('status-text').textContent = T_STATUS.processingFailed;
+        document.getElementById('status-details').textContent = error;
         document.getElementById('cleanup-btn').style.display = 'inline-block';
     }
 
@@ -223,16 +239,9 @@
     }
 
     function cleanupFiles() {
-        if (confirm('Are you sure you want to cleanup the processing files? This action cannot be undone.')) {
-            window.location.href = `/cleanup/${processingId}`;
+        if (confirm(T_STATUS.confirmCleanup)) {
+            window.location.href = `/cleanup/${encodeURIComponent(processingId)}`;
         }
     }
-
-    // Auto-refresh status every 5 seconds as backup
-    statusCheckInterval = setInterval(() => {
-        if (document.getElementById('status-text').textContent === 'Processing Files...') {
-            checkStatus();
-        }
-    }, 5000);
 </script>
 {% endblock %}

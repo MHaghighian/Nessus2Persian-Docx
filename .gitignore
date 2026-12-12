@@ -118,9 +118,14 @@ Thumbs.db
 # Project specific
 *.nessus
 *.docx
+!Template.docx
 *.xlsx
 reports/
 output/
+outputs/
+uploads/
+processing/
+translations_cache.json
 temp/
 *.log
 
